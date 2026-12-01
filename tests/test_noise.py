@@ -5,7 +5,7 @@ from pathlib import Path
 
 from simpli_guard import noise
 from simpli_guard.config import GuardConfig, IgnoreRule
-from simpli_guard.models import Category, Severity, TriageBy
+from simpli_guard.models import Category, Finding, Severity, TriageBy
 from simpli_guard.scanners import osv, trivy
 
 from .conftest import load, make_finding
@@ -92,3 +92,50 @@ def test_unfixed_container_cve_is_lowered_to_low() -> None:
     noise.apply_severity_rules([f, g], set(), [])
     assert f.severity == Severity.LOW and "no fixed package" in f.notes[-1]
     assert g.severity == Severity.HIGH
+
+
+def _pr(tmp_path: Path, fail_on: Severity = Severity.HIGH) -> noise.PrScope:
+    base = tmp_path / "base"
+    (base / "tests").mkdir(parents=True)
+    (base / "tests" / "test_old.py").write_text("x = 1\n")
+    return noise.PrScope(base, fail_on)
+
+
+def _reduce_pr(findings: list, tmp_path: Path, fail_on: Severity = Severity.HIGH) -> None:
+    """Same call the CLI makes in PR mode (the head checkout is `tmp_path / "head"`)."""
+    head = tmp_path / "head"
+    head.mkdir()
+    noise.reduce_with_suppressions(findings, GuardConfig(), head, set(), pr=_pr(tmp_path, fail_on))
+
+
+def test_pr_cannot_lower_a_finding_by_adding_a_file_under_tests(tmp_path: Path) -> None:
+    new = make_finding(path="tests/test_new.py", severity=Severity.HIGH)
+    moved = make_finding(path="tests/helpers/app.py", severity=Severity.HIGH, snippet="y()")
+    old = make_finding(path="tests/test_old.py", severity=Severity.HIGH, snippet="z()")
+    escape = make_finding(path="tests/../../x/tests/a.py", severity=Severity.HIGH, snippet="w()")
+    outside = tmp_path / "x" / "tests"  # a real test file beside the base checkout, outside it
+    outside.mkdir(parents=True)
+    (outside / "a.py").write_text("x = 1\n")
+    _reduce_pr([new, moved, old, escape], tmp_path)
+    assert new.severity == moved.severity == escape.severity == Severity.HIGH
+    assert "new in this PR" in new.notes[0]
+    assert old.severity == Severity.MEDIUM  # existed on the base: still lowered
+
+
+def test_pr_cannot_push_a_high_below_fail_on_with_a_dev_only_dependency(tmp_path: Path) -> None:
+    def dep(sev: Severity, snippet: str) -> Finding:
+        f = make_finding(category=Category.DEPENDENCY, severity=sev, tool="osv-scanner", snippet=snippet)
+        f.dev_only = True
+        return f
+
+    f, g, h = dep(Severity.HIGH, "p"), dep(Severity.CRITICAL, "q"), dep(Severity.MEDIUM, "r")
+    _reduce_pr([f, g, h], tmp_path)
+    assert f.severity == Severity.HIGH and "not lowered" in f.notes[0]
+    assert g.severity == Severity.HIGH  # still at failOn after one step
+    assert h.severity == Severity.LOW  # already below failOn: lowering is harmless
+
+
+def test_non_pr_scans_keep_the_old_severity_rules(tmp_path: Path) -> None:
+    f = make_finding(path="tests/test_new.py", severity=Severity.HIGH)
+    noise.apply_severity_rules([f], set(), [])
+    assert f.severity == Severity.MEDIUM

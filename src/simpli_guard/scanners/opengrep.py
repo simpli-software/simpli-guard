@@ -8,6 +8,8 @@ lowered one severity level by the noise stage.
 
 from __future__ import annotations
 
+import gzip
+import hashlib
 import io
 import json
 import logging
@@ -46,6 +48,9 @@ SPEC = ToolSpec(
 # Rules are pinned by commit (immutable content).
 RULES_REPO = "opengrep/opengrep-rules"
 RULES_COMMIT = "f1d2b562b414783763fd02a6ed2736eaed622efa"
+# SHA-256 of the decompressed tarball (the tar bytes, so a change of gzip level upstream
+# does not matter). A mismatch means the rules are not run.
+RULES_SHA256 = "a9c5387e9bad737118b11bc02fcbf3187075d8d4a294aa236d1a2a4425d8f53d"
 RULES_LANGS = ("python", "javascript", "typescript")
 RULES_DIR_NAME = "sgrules"  # check_ids are prefixed with the config path; we cut at this name
 _RULE_ID_LINE = re.compile(r"^(\s*-\s*id:\s*)([\w.\-]+)\s*$", re.MULTILINE)
@@ -64,25 +69,37 @@ _SEVERITY = {
 
 
 def ensure_rules() -> Path | None:
-    root = tool_cache_dir() / "opengrep-rules" / RULES_COMMIT[:12] / RULES_DIR_NAME
-    if root.is_dir() and any(root.glob("*.yaml")):
-        return root
-    url = f"https://codeload.github.com/{RULES_REPO}/tar.gz/{RULES_COMMIT}"
+    """The verified rules directory. The pinned tarball is kept in the cache and re-hashed on every
+    use (a mismatch deletes it and downloads once more). The rule files are then written, from those
+    verified bytes, into a fresh private directory: nothing in the cache is ever loaded as a rule, so a
+    file planted there (in any subfolder) cannot run."""
+    cache = tool_cache_dir() / "opengrep-rules" / RULES_COMMIT[:12]
+    kept = cache / "rules.tar"
     try:
-        rules = extract_rules(base._download(url, timeout=120))
+        tar_bytes = kept.read_bytes() if kept.is_file() else b""
+        if hashlib.sha256(tar_bytes).hexdigest() != RULES_SHA256:
+            if tar_bytes:
+                log.warning("opengrep: cached rules do not match their pin; removing them")
+                kept.unlink(missing_ok=True)
+            url = f"https://codeload.github.com/{RULES_REPO}/tar.gz/{RULES_COMMIT}"
+            tar_bytes = gzip.decompress(base._download(url, timeout=120))
+            if hashlib.sha256(tar_bytes).hexdigest() != RULES_SHA256:
+                log.warning("opengrep: rules checksum mismatch; refusing to use them, skipping this scanner")
+                return None
+            cache.mkdir(parents=True, exist_ok=True)
+            kept.write_bytes(tar_bytes)
+        rules = extract_rules(tar_bytes)
         if not rules:
             return None
-        staging = root.with_name(RULES_DIR_NAME + ".tmp")
-        shutil.rmtree(staging, ignore_errors=True)
-        staging.mkdir(parents=True)
-        for i, text in enumerate(rules, 1):
-            (staging / f"r{i:04d}.yaml").write_text(text, encoding="utf-8")
+        root = base.private_dir() / RULES_DIR_NAME
         shutil.rmtree(root, ignore_errors=True)
-        staging.rename(root)  # all or nothing: a half-written rules dir is never used
+        root.mkdir()
+        for i, text in enumerate(rules, 1):
+            (root / f"r{i:04d}.yaml").write_text(text, encoding="utf-8")
         log.info("opengrep rules: %d security rule files", len(rules))
         return root
-    except (httpx.HTTPError, OSError, tarfile.TarError) as e:
-        log.warning("opengrep: could not fetch rules (%s)", type(e).__name__)
+    except (httpx.HTTPError, OSError, EOFError, tarfile.TarError) as e:
+        log.warning("opengrep: could not fetch rules (%s); skipping this scanner", type(e).__name__)
         return None
 
 
@@ -92,7 +109,7 @@ def extract_rules(tarball: bytes) -> list[str]:
     They are stored flat under short names because the deep rule paths break
     the Windows path-length limit."""
     out: list[str] = []
-    with tarfile.open(fileobj=io.BytesIO(tarball), mode="r:gz") as t:
+    with tarfile.open(fileobj=io.BytesIO(tarball), mode="r:*") as t:
         for m in t.getmembers():
             parts = m.name.split("/")
             if (
@@ -119,7 +136,7 @@ def scan(root: Path, workdir: Path) -> ScanResult:
     exe = install(SPEC)
     rules = ensure_rules() if exe else None
     if exe is None or rules is None:
-        return ScanResult(TOOL, "skipped", message="opengrep or its rules unavailable")
+        return ScanResult(TOOL, "skipped", message="opengrep not run: no verified binary or rules")
     out = workdir / "opengrep.json"
     args = [str(exe), "scan", "--config", str(rules), "--json", "--output", str(out), "--quiet"]
     for e in EXCLUDES:

@@ -88,7 +88,7 @@ def _run_json(args: list[str], cwd: Path, out: Path) -> tuple[dict[str, Any] | N
 def scan_config(root: Path, workdir: Path) -> ScanResult:
     exe = install(SPEC)
     if exe is None:
-        return ScanResult(f"{TOOL}-config", "skipped", message="trivy unavailable")
+        return ScanResult(f"{TOOL}-config", "skipped", message="trivy not run: no verified binary")
     out = workdir / "trivy-config.json"
     args = [str(exe), "config", *_flags(out), *_skip_dirs(), "."]
     data, err = _run_json(args, root, out)
@@ -165,7 +165,7 @@ def scan_images(root: Path, workdir: Path) -> ScanResult:
         return ScanResult(f"{TOOL}-image", "ran", message="no Dockerfiles")
     exe = install(SPEC)
     if exe is None:
-        return ScanResult(f"{TOOL}-image", "skipped", message="trivy unavailable")
+        return ScanResult(f"{TOOL}-image", "skipped", message="trivy not run: no verified binary")
     findings: list[Finding] = []
     skipped: list[str] = []
     for df in dockerfiles:
@@ -237,7 +237,7 @@ _STRONG_COPYLEFT = re.compile(r"^(A?GPL)(-|$)|^(AGPL|GPL)[\d.\-]", re.IGNORECASE
 def scan_licenses(root: Path, workdir: Path) -> ScanResult:
     exe = install(SPEC)
     if exe is None:
-        return ScanResult(f"{TOOL}-license", "skipped", message="trivy unavailable")
+        return ScanResult(f"{TOOL}-license", "skipped", message="trivy not run: no verified binary")
     out = workdir / "trivy-license.json"
     args = [str(exe), "fs", *_flags(out), "--scanners", "license", *_skip_dirs(), "."]
     data, err = _run_json(args, root, out)

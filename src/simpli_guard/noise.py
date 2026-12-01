@@ -1,6 +1,7 @@
 """Noise reduction before anyone (or Claude) looks at a finding:
 
-1. severity rules - test code and dev-only dependencies one level lower,
+1. severity rules - test code and dev-only dependencies one level lower (in a PR scan only
+   where the base commit backs the classification, see apply_severity_rules),
    CISA KEV vulnerabilities one level higher;
 2. dedupe - the same fingerprint from two tools becomes one finding;
 3. config ignores - by fingerprint id, rule id or path glob, each with a
@@ -29,14 +30,27 @@ from simpli_guard.scanners.base import read_lines
 log = logging.getLogger(__name__)
 
 
-def apply_severity_rules(findings: list[Finding], kev: set[str], test_globs: list[str]) -> None:
+def apply_severity_rules(
+    findings: list[Finding], kev: set[str], test_globs: list[str], pr: PrScope | None = None
+) -> None:
+    """Severity adjustments. In a PR scan (`pr` set) a downgrade may not rely on data the PR
+    controls: a file counts as test code only if it already exists on the base commit at that
+    path (a PR cannot create or move code under tests/ to lower it), and a dev-only dependency
+    (taken from the head lockfile) is never lowered across `failOn`."""
     for f in findings:
         if f.category == Category.SAST and is_test_path(f.path, test_globs):
-            f.severity = f.severity.lower()
-            f.notes.append("lowered: test code")
+            if pr is None or _exists_on_base(pr, f.path):
+                f.severity = f.severity.lower()
+                f.notes.append("lowered: test code")
+            else:
+                f.notes.append("not lowered: file is new in this PR")
         if f.category == Category.DEPENDENCY and f.dev_only:
-            f.severity = f.severity.lower()
-            f.notes.append("lowered: dev-only dependency")
+            lowered = f.severity.lower()
+            if pr is not None and f.severity.at_least(pr.fail_on) and not lowered.at_least(pr.fail_on):
+                f.notes.append("not lowered: dev-only status comes from the PR's lockfile")
+            else:
+                f.severity = lowered
+                f.notes.append("lowered: dev-only dependency")
         # An OS package CVE with no fixed release: nothing to do until the distro ships one,
         # so it informs the report but never pages anyone (KEV can still raise it).
         unfixed_os_cve = f.category == Category.CONTAINER and f.package and not f.fixed_version
@@ -48,6 +62,15 @@ def apply_severity_rules(findings: list[Finding], kev: set[str], test_globs: lis
             if ids & kev:
                 f.severity = f.severity.raise_()
                 f.notes.append("raised: in CISA KEV (exploited in the wild)")
+
+
+def _exists_on_base(pr: PrScope, path: str) -> bool:
+    root = pr.base_root.resolve()
+    try:
+        target = (root / path).resolve()
+    except OSError:
+        return False
+    return target.is_relative_to(root) and target.is_file()
 
 
 def dedupe(findings: list[Finding]) -> list[Finding]:
@@ -205,7 +228,7 @@ def reduce_with_suppressions(
     today: date | None = None,
     pr: PrScope | None = None,
 ) -> tuple[list[Finding], list[AddedSuppression]]:
-    apply_severity_rules(findings, kev, config.test_paths)
+    apply_severity_rules(findings, kev, config.test_paths, pr)
     out = dedupe(findings)
     apply_ignores(out, config, today)
     return out, apply_inline_ignores(out, root, pr)

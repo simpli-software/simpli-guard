@@ -59,7 +59,7 @@ def scan(root: Path, workdir: Path) -> ScanResult:
         return ScanResult(TOOL, "ran", message="no lockfiles")
     exe = install(SPEC)
     if exe is None:
-        return ScanResult(TOOL, "skipped", message="osv-scanner unavailable")
+        return ScanResult(TOOL, "skipped", message="osv-scanner not run: no verified binary")
     out = workdir / "osv.json"
     args = [str(exe), "scan", "source", "--format", "json", "--output", str(out)]
     for lf in lockfiles:

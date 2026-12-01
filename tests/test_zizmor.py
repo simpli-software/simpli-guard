@@ -151,7 +151,7 @@ def test_skipped_when_fetch_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(base, "_download", fail)
     monkeypatch.setattr("shutil.which", lambda exe: None)
     r = zizmor.scan(tmp_path, tmp_path)
-    assert r == ScanResult("zizmor", "skipped", [], "zizmor unavailable")
+    assert r == ScanResult("zizmor", "skipped", [], "zizmor not run: no verified binary")
 
 
 def test_pinned_release_assets() -> None:
