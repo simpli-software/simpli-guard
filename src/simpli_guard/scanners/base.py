@@ -1,13 +1,15 @@
 """Shared scanner plumbing: pinned binary install, subprocess runs, results.
 
 Binaries are downloaded from the scanner's GitHub release at a pinned
-version, verified against a pinned SHA-256, and cached. If a download or
-verification fails, a binary already on PATH is used with a warning; if
-there is none, the scanner is skipped with a warning (never a crash).
+version, verified against a pinned SHA-256, and cached. If there is no pinned
+build, the download fails or the checksum does not match, nothing is run: the
+scanner is skipped with a warning (never a crash). A binary on PATH is never
+used instead, because it would be unverified.
 """
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import hashlib
 import io
@@ -18,6 +20,7 @@ import shutil
 import stat
 import subprocess
 import tarfile
+import tempfile
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,7 +45,7 @@ class ToolSpec:
     name: str
     repo: str
     tag: str
-    exe: str  # name on PATH
+    exe: str  # file name of the installed binary
     assets: dict[str, Asset]
 
 
@@ -78,32 +81,63 @@ def _download(url: str, timeout: float = 300) -> bytes:
         return r.content
 
 
+_PRIVATE: list[Path] = []
+
+
+def private_dir() -> Path:
+    """A per-process directory only this user can enter (0700). Everything that is executed or
+    loaded as rules is written here from bytes that were hashed in memory, so nothing can change
+    between the check and the run."""
+    if not _PRIVATE or not _PRIVATE[0].is_dir():
+        d = Path(tempfile.mkdtemp(prefix="simpli-guard-"))
+        d.chmod(0o700)
+        atexit.register(shutil.rmtree, d, True)
+        _PRIVATE[:] = [d]
+    return _PRIVATE[0]
+
+
 def install(spec: ToolSpec) -> Path | None:
-    """Return a runnable path for the tool, or None (caller skips the scanner)."""
+    """Return a runnable path for the tool, or None (caller skips the scanner).
+
+    The pinned release asset is kept in the cache and re-hashed on every call; a mismatch deletes it
+    and downloads once more. The binary that is returned is a copy written to a private directory
+    from the bytes that were hashed, never a file that could be swapped after the check."""
     key = platform_key()
     asset = spec.assets.get(key)
-    exe_name = spec.exe + (".exe" if key.startswith("windows") else "")
-    target = tool_cache_dir() / spec.name / spec.tag / exe_name
-    if target.is_file():
-        return target
     if asset is None:
-        log.warning("%s: no pinned release build for %s", spec.name, key)
-        return _from_path(spec)
-    url = f"https://github.com/{spec.repo}/releases/download/{spec.tag}/{asset.name}"
+        log.warning("%s: no pinned release build for %s; skipping this scanner", spec.name, key)
+        return None
+    cached = tool_cache_dir() / spec.name / spec.tag / asset.name
     try:
-        data = _download(url)
-        digest = hashlib.sha256(data).hexdigest()
-        if digest != asset.sha256:
-            log.warning("%s: checksum mismatch for %s; refusing to use it", spec.name, asset.name)
-            return _from_path(spec)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(_extract(data, asset))
-        target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-        log.info("%s %s installed", spec.name, spec.tag)
-        return target
+        data = cached.read_bytes() if cached.is_file() else b""
+        if hashlib.sha256(data).hexdigest() != asset.sha256:
+            if data:
+                log.warning("%s: cached download does not match its pin; removing it", spec.name)
+                cached.unlink(missing_ok=True)
+            url = f"https://github.com/{spec.repo}/releases/download/{spec.tag}/{asset.name}"
+            data = _download(url)
+            if hashlib.sha256(data).hexdigest() != asset.sha256:
+                log.warning(
+                    "%s: checksum mismatch for %s; refusing to use it, skipping this scanner",
+                    spec.name,
+                    asset.name,
+                )
+                return None
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            cached.write_bytes(data)
+            log.info("%s %s downloaded", spec.name, spec.tag)
+        exe_name = spec.exe + (".exe" if key.startswith("windows") else "")
+        binary = _extract(data, asset)
+        out = private_dir() / f"{hashlib.sha256(binary).hexdigest()[:16]}-{exe_name}"
+        if not out.is_file():
+            out.write_bytes(binary)
+            out.chmod(stat.S_IRWXU)
+        return out
     except (httpx.HTTPError, OSError, KeyError, tarfile.TarError, zipfile.BadZipFile) as e:
-        log.warning("%s: could not fetch %s (%s)", spec.name, spec.tag, type(e).__name__)
-        return _from_path(spec)
+        log.warning(
+            "%s: could not fetch %s (%s); skipping this scanner", spec.name, spec.tag, type(e).__name__
+        )
+        return None
 
 
 def _extract(data: bytes, asset: Asset) -> bytes:
@@ -117,15 +151,6 @@ def _extract(data: bytes, asset: Asset) -> bytes:
         if f is None:
             raise KeyError(asset.member)
         return f.read()
-
-
-def _from_path(spec: ToolSpec) -> Path | None:
-    found = shutil.which(spec.exe)
-    if found:
-        log.warning("%s: using %s from PATH (version not pinned)", spec.name, found)
-        return Path(found)
-    log.warning("%s: not available; skipping this scanner", spec.name)
-    return None
 
 
 def _child_env(extra: dict[str, str | None] | None) -> dict[str, str]:

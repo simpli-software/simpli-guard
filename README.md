@@ -24,8 +24,13 @@ rules, and what is deliberately not built.
 | Live surface (TLS, headers, cookies, exposed files) | built-in, read-only | - | yes |
 
 Scanner binaries are downloaded from their GitHub releases at the pinned version and
-checked against a pinned SHA-256 before use. If one can't be fetched, that scanner is
-skipped with a warning; the rest still run.
+checked against a pinned SHA-256 before use. If one can't be fetched, has no pinned build
+for the platform, or its checksum does not match, that scanner is skipped with a warning in the job
+output and in the report; the rest still run. A binary of the same name on `PATH` is never used
+instead, and there is no setting to allow one. The Opengrep rules are pinned by commit and their
+tarball is checked against a pinned SHA-256 too; on a mismatch Opengrep is skipped. Cached downloads
+and the cached rules tarball are re-hashed against their pins on every run; a mismatch deletes the cache
+entry and re-downloads once, and if that fails too the scanner is skipped.
 
 ## Quick setup
 
@@ -182,6 +187,13 @@ existing comment onto a new line does not launder it. Such an ignore:
 **Changes to the settings files.** If the PR changes `.simpli-guard/config.json`, `.gitleaksignore` or
 `.gitleaks.toml`, the comment lists them and says they apply after merge. Add them to CODEOWNERS so a
 maintainer reviews them.
+
+**Severity downgrades.** Test code and dev-only dependencies are normally one level lower. In `pr`
+mode a PR cannot use that to lower its own findings: a finding counts as test code only if that file
+already exists on the base commit (a new path under `tests/` is not lowered), and a dev-only
+dependency, which comes from the PR's lockfile, is never lowered from `failOn` or above to below it.
+The comment notes each finding that was not lowered. `nightly` runs on the default branch and lowers
+as before.
 
 **Not covered.** The other scanners' own ignore mechanisms (zizmor's `# zizmor: ignore` comments and
 `zizmor.yml`, `# nosem`, `.trivyignore`, osv-scanner's config) are still read from the PR head. Protect

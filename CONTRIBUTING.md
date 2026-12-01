@@ -41,5 +41,8 @@ All four must pass; CI runs the same commands. The tests use recorded scanner ou
 ## Conventions
 
 - Secret values are never logged, printed or stored; findings carry a masked prefix only.
-- Scanner binaries are pinned by version and SHA-256.
+- Scanner binaries are pinned by version and SHA-256, as is the Opengrep rules tarball. A failed
+  download or checksum mismatch skips the scanner; never fall back to a binary on `PATH`. When you bump a
+  pin, update the SHA-256 in the same change.
+- In PR mode a severity downgrade may only rely on the base commit, never on data the PR controls.
 - Every `uses:` in a workflow is pinned by full commit hash with a version comment.

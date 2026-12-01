@@ -86,7 +86,7 @@ def scan(root: Path, workdir: Path) -> ScanResult:
         return ScanResult(TOOL, "ran", [], "no workflows or action definitions")
     exe = install(SPEC)
     if exe is None:
-        return ScanResult(TOOL, "skipped", message="zizmor unavailable")
+        return ScanResult(TOOL, "skipped", message="zizmor not run: no verified binary")
     out = workdir / "zizmor.json"
     args = [str(exe), "--offline", "--no-progress", "--no-exit-codes", "--format", "json-v1", *targets]
     proc = run(args, cwd=root, env=_NO_TOKEN_ENV, stdout_file=out)

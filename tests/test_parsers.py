@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from simpli_guard.models import Category, Severity
-from simpli_guard.scanners import gitleaks, opengrep, osv, trivy
+from simpli_guard.scanners import base, gitleaks, opengrep, osv, trivy
 from simpli_guard.scanners.kev import parse_kev
 
 from .conftest import FIXTURE_SECRETS, load
@@ -151,3 +153,77 @@ def test_rules_extraction_keeps_security_and_rewrites_ids() -> None:
         )
         == "python.lang.security.audit.eval-detected.eval-detected"
     )
+
+
+def test_tampered_rules_tarball_is_skipped_and_never_scanned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import gzip
+    import hashlib
+
+    tarball = _rules_tarball()
+    monkeypatch.setattr(base, "_download", lambda url, timeout=120: tarball)
+    monkeypatch.setattr(opengrep, "RULES_SHA256", "0" * 64)
+    assert opengrep.ensure_rules() is None
+    calls: list[object] = []
+    monkeypatch.setattr(base.subprocess, "run", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(opengrep, "install", lambda spec: tmp_path / "opengrep")
+    res = opengrep.scan(tmp_path, tmp_path)
+    assert res.status == "skipped" and calls == []
+    # the same bytes with the matching pin are accepted
+    monkeypatch.setattr(opengrep, "RULES_SHA256", hashlib.sha256(gzip.decompress(tarball)).hexdigest())
+    assert opengrep.ensure_rules() is not None
+
+
+def _tar_with_rule(rule_id: str) -> bytes:
+    import io
+    import tarfile
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        data = f"rules:\n  - id: {rule_id}\n    metadata:\n      category: security\n".encode()
+        info = tarfile.TarInfo(f"opengrep-rules-abc/python/lang/security/audit/{rule_id}.yaml")
+        info.size = len(data)
+        t.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def _pin_good_rules(monkeypatch: pytest.MonkeyPatch) -> Path:
+    import gzip
+    import hashlib
+
+    good = gzip.compress(_tar_with_rule("good-rule"))
+    monkeypatch.setattr(opengrep, "RULES_SHA256", hashlib.sha256(gzip.decompress(good)).hexdigest())
+    monkeypatch.setattr(base, "_download", lambda url, timeout=120: good)
+    return opengrep.tool_cache_dir() / "opengrep-rules" / opengrep.RULES_COMMIT[:12]
+
+
+def test_tampered_cached_rules_tarball_is_not_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    import gzip
+
+    cache = _pin_good_rules(monkeypatch)
+    root = opengrep.ensure_rules()
+    assert root is not None and "good-rule" in next(root.glob("*.yaml")).read_text(encoding="utf-8")
+    # a VALID tar holding a different rule replaces the cached tarball
+    (cache / "rules.tar").write_bytes(_tar_with_rule("evil-rule"))
+    root = opengrep.ensure_rules()  # re-downloaded and verified
+    assert root is not None
+    texts = [f.read_text(encoding="utf-8") for f in root.glob("*.yaml")]
+    assert len(texts) == 1 and "good-rule" in texts[0] and "evil-rule" not in texts[0]
+    # and with the download also bad, the tampered cache alone is refused
+    (cache / "rules.tar").write_bytes(_tar_with_rule("evil-rule"))
+    monkeypatch.setattr(base, "_download", lambda url, timeout=120: gzip.compress(b"bad"))
+    assert opengrep.ensure_rules() is None
+
+
+def test_planted_cache_files_are_never_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = _pin_good_rules(monkeypatch)
+    assert opengrep.ensure_rules() is not None
+    planted = cache / opengrep.RULES_DIR_NAME / "sub" / "planted.yaml"
+    planted.parent.mkdir(parents=True)
+    planted.write_text("rules:\n  - id: planted\n", encoding="utf-8")
+    root = opengrep.ensure_rules()
+    assert root is not None and root != cache / opengrep.RULES_DIR_NAME
+    files = [f for f in root.rglob("*") if f.is_file()]
+    assert files == list(root.glob("*.yaml")) and len(files) == 1
+    assert "planted" not in files[0].read_text(encoding="utf-8")

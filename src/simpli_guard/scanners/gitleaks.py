@@ -57,7 +57,7 @@ def scan(root: Path, workdir: Path, log_range: str | None, ignore_allow: bool = 
     `gitleaks:allow` comments."""
     exe = install(SPEC)
     if exe is None:
-        return ScanResult(TOOL, "skipped", message="gitleaks unavailable")
+        return ScanResult(TOOL, "skipped", message="gitleaks not run: no verified binary")
     out = workdir / "gitleaks.json"
     args = [
         str(exe),

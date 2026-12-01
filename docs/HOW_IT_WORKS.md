@@ -5,6 +5,10 @@ what is deliberately out of scope.
 
 ## Pipeline
 
+A scanner whose binary cannot be verified (no pinned build, failed download, checksum mismatch) is
+skipped and reported as such; nothing found on `PATH` is ever run in its place. The same holds for the
+Opengrep rules tarball.
+
 ```
 scanners (pinned, checksum-verified)        noise reduction                      output
 -----------------------------------         -----------------------------        ----------------------------
@@ -81,8 +85,8 @@ lists `security`-labelled issues and:
 
 | Capability | How | Notes |
 |---|---|---|
-| Code scanning (SAST) | Opengrep + opengrep-rules (Python, JavaScript, TypeScript), security category only | Style/correctness rules are not loaded. Test code is one level lower. Inline and config ignores. |
-| Dependency scanning | osv-scanner over lockfiles; fixed version shown | Severity from CVSS; dev-only deps one level lower. |
+| Code scanning (SAST) | Opengrep + opengrep-rules (Python, JavaScript, TypeScript), security category only | Style/correctness rules are not loaded. Test code is one level lower (in a PR only if the file exists on the base commit). Inline and config ignores. |
+| Dependency scanning | osv-scanner over lockfiles; fixed version shown | Severity from CVSS; dev-only deps one level lower (in a PR never across `failOn`). |
 | Exploited-in-the-wild prioritisation | CISA KEV catalogue: +1 severity | Cached daily; failure means no bump, never a crash. |
 | Secret detection | gitleaks; PR range or full history; repo's `.gitleaks.toml`/`.gitleaksignore` honoured | Values masked at parse time. |
 | IaC / config scanning | `trivy config` (Dockerfile, compose, Kubernetes, Terraform if present) | |
